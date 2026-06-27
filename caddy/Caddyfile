@@ -1,0 +1,39 @@
+{
+  # Global options
+  email {$CADDY_ACME_EMAIL}
+  # Enforce TLS 1.2+ with strong ciphers
+  servers {
+    protocols h1 h2 h3
+  }
+}
+
+{$APP_DOMAIN} {
+  # Security headers
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "no-referrer"
+    Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    -Server
+  }
+
+  # API routes → Hono server
+  handle /api/* {
+    reverse_proxy app:3001
+  }
+
+  # Plaid/Schwab webhooks
+  handle /webhooks/* {
+    reverse_proxy app:3001
+  }
+
+  # Everything else → Next.js
+  handle {
+    reverse_proxy app:3000
+  }
+
+  # Block access to sensitive paths
+  @blocked path /.env* /.git* /docker* /scripts*
+  respond @blocked 404
+}

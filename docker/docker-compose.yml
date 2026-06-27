@@ -1,0 +1,115 @@
+version: "3.9"
+
+networks:
+  cfo-internal:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
+  uploads:
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: personal_cfo
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_ROOT_PASSWORD:-changeme_root}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - cfo-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d personal_cfo"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # NOT exposed to host — only reachable within cfo-internal network
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --appendfsync everysec
+      --save 3600 1
+      --requirepass ${REDIS_PASSWORD:-changeme_redis}
+    volumes:
+      - redis-data:/data
+    networks:
+      - cfo-internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-changeme_redis}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # NOT exposed to host
+
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.app
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://cfo_app:${CFO_APP_DB_PASSWORD:-changeme_app}@postgres:5432/personal_cfo
+      REDIS_URL: redis://:${REDIS_PASSWORD:-changeme_redis}@redis:6379
+    volumes:
+      - uploads:/app/uploads
+    networks:
+      - cfo-internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - "3000"
+      - "3001"
+
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://cfo_app:${CFO_APP_DB_PASSWORD:-changeme_app}@postgres:5432/personal_cfo
+      REDIS_URL: redis://:${REDIS_PASSWORD:-changeme_redis}@redis:6379
+    volumes:
+      - uploads:/app/uploads
+    networks:
+      - cfo-internal
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - cfo-internal
+    depends_on:
+      - app
+
+volumes:
+  postgres-data:
+  redis-data:
+  uploads:
+  caddy_data:
+  caddy_config:
